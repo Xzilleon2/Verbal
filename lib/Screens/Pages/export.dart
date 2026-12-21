@@ -104,7 +104,7 @@ class _ExportPageState extends State<ExportPage> with TickerProviderStateMixin {
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
 
-  final JobQueue _queue = JobQueue.instance;
+  final TranscriptQueue _queue = TranscriptQueue.instance;
 
   late final AnimationController _intro;
   late final AnimationController _pop;
@@ -112,7 +112,7 @@ class _ExportPageState extends State<ExportPage> with TickerProviderStateMixin {
   // selected transcript
   bool _loading = true;
   bool _argsRead = false;
-  QueueJob? _job;
+  QueueTranscript? _job;
   Transcript? _t;
   String? _error;
 
@@ -168,7 +168,7 @@ class _ExportPageState extends State<ExportPage> with TickerProviderStateMixin {
 
   Future<void> _init(String? jobId) async {
     await _queue.ensureLoaded();
-    QueueJob? job = jobId == null ? null : _queue.byId(jobId);
+    QueueTranscript? job = jobId == null ? null : _queue.byId(jobId);
     job ??= _queue.completed.isEmpty ? null : _queue.completed.first;
     if (job == null) {
       if (mounted) setState(() => _loading = false);
@@ -177,7 +177,7 @@ class _ExportPageState extends State<ExportPage> with TickerProviderStateMixin {
     await _select(job);
   }
 
-  Future<void> _select(QueueJob job) async {
+  Future<void> _select(QueueTranscript job) async {
     setState(() {
       _loading = true;
       _error = null;
@@ -196,7 +196,7 @@ class _ExportPageState extends State<ExportPage> with TickerProviderStateMixin {
   Future<void> _change() async {
     final jobs = _queue.completed;
     if (jobs.isEmpty) return;
-    final picked = await showModalBottomSheet<QueueJob>(
+    final picked = await showModalBottomSheet<QueueTranscript>(
       context: context,
       backgroundColor: _C.secondaryBg,
       isScrollControlled: true,
@@ -296,7 +296,7 @@ class _ExportPageState extends State<ExportPage> with TickerProviderStateMixin {
   String _lang(String l) =>
       l.isEmpty ? '' : l[0].toUpperCase() + l.substring(1);
 
-  String _jobMeta(QueueJob j) {
+  String _jobMeta(QueueTranscript j) {
     final d = j.finishedAt ?? j.createdAt;
     return [
       '${_months[d.month - 1]} ${d.day}',

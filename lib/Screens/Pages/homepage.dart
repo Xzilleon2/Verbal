@@ -62,7 +62,7 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
 
-  final JobQueue _queue = JobQueue.instance;
+  final TranscriptQueue _queue = TranscriptQueue.instance;
   final NotificationStore _notes = NotificationStore.instance;
 
   late final AnimationController _intro;
@@ -388,13 +388,13 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   // ---------- in queue ----------
 
   /// Running jobs first, then waiting (oldest first), then failed.
-  List<QueueJob> get _queueJobs {
-    int rank(QueueJob j) {
+  List<QueueTranscript> get _queueJobs {
+    int rank(QueueTranscript j) {
       switch (j.status) {
-        case JobStatus.uploading:
-        case JobStatus.transcribing:
+        case TranscriptStatus.uploading:
+        case TranscriptStatus.transcribing:
           return 0;
-        case JobStatus.waiting:
+        case TranscriptStatus.waiting:
           return 1;
         default:
           return 2;
@@ -430,10 +430,10 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _queueRow(QueueJob job) {
-    final bool uploading = job.status == JobStatus.uploading;
-    final bool transcribing = job.status == JobStatus.transcribing;
-    final bool failed = job.status == JobStatus.failed;
+  Widget _queueRow(QueueTranscript job) {
+    final bool uploading = job.status == TranscriptStatus.uploading;
+    final bool transcribing = job.status == TranscriptStatus.transcribing;
+    final bool failed = job.status == TranscriptStatus.failed;
     final bool running = uploading || transcribing;
 
     final String status = failed
@@ -547,7 +547,7 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _recentSection(List<QueueJob> recent) {
+  Widget _recentSection(List<QueueTranscript> recent) {
     if (!_queue.loaded) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 28),
@@ -589,7 +589,7 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _recentRow(QueueJob j, {bool last = false}) {
+  Widget _recentRow(QueueTranscript j, {bool last = false}) {
     final meta = [
       _when(j.finishedAt ?? j.createdAt),
       _dur(j.durationSec),

@@ -1,12 +1,9 @@
 import 'dart:math' as math;
 
-
 import 'package:flutter/material.dart';
-import 'package:verbal/Services/auth.dart';
-import 'package:verbal/Services/app_data.dart';
-import 'package:firebase_auth/firebase_auth.dart' as fb;
-import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
-import 'package:verbal/Models/user.dart';
+import 'package:provider/provider.dart';
+import 'package:verbal/Services/Auth/auth.dart';
+import 'package:verbal/Models/User/user.dart';
 
 /// Verbal sign in / create account page.
 ///
@@ -47,8 +44,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
   final TextEditingController _name = TextEditingController();
   final TextEditingController _email = TextEditingController();
   final TextEditingController _password = TextEditingController();
-
-  final AuthService _authService = AuthService();
 
   bool _register = false;
   bool _obscure = true;
@@ -148,14 +143,19 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
 
     setState(() => _loading = true);
 
+    // Read before the first await.
+    final AuthController auth = context.read<AuthController>();
+
     try {
+      // The AuthController signs in with Supabase and hands the data to the
+      // UserController, which loads the profile. Nothing else to load here.
       final User? user = _register
-          ? await _authService.registerWithEmailAndPassword(
+          ? await auth.registerWithEmailAndPassword(
               _email.text.trim(),
               _password.text,
               displayName: _name.text.trim(),
             )
-          : await _authService.signInWithEmailAndPassword(
+          : await auth.signInWithEmailAndPassword(
               _email.text.trim(),
               _password.text,
             );
@@ -165,20 +165,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       if (user == null) {
         throw Exception('Authentication returned no user.');
       }
-
-      // Load the user's profile and recordings into AppData.
-      final fb.User? firebaseUser = fb.FirebaseAuth.instance.currentUser;
-      if (firebaseUser != null) {
-        try {
-          await AppData.instance.loadAfterLogin(
-            firebaseUser,
-            name: _register ? _name.text.trim() : null,
-          );
-        } catch (_) {
-          // Best effort. The app still works from local data.
-        }
-      }
-      if (!mounted) return;
 
       // Success animation
       setState(() => _success = true);
@@ -190,15 +176,28 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       if (!mounted) return;
 
       Navigator.pushReplacementNamed(context, LoginPage.nextRoute);
-    } on FirebaseAuthException catch (e) {
+    } on AuthFailure catch (e) {
       if (!mounted) return;
 
       setState(() => _loading = false);
-      _shake.forward(from: 0);
 
+      // The account was created but the email must be confirmed first. That
+      // is not an error: show the message and go back to Sign in.
+      if (e.code == 'email_confirmation_required') {
+        setState(() {
+          _register = false;
+          _password.clear();
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+        return;
+      }
+
+      _shake.forward(from: 0);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(_authErrorMessage(e)),
+          content: Text(e.message), // already a friendly message
           backgroundColor: _error,
         ),
       );
@@ -213,30 +212,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
           content: Text('Something went wrong. Please try again.'),
         ),
       );
-    }
-  }
-
-  // Friendly messages instead of raw Firebase text
-  String _authErrorMessage(FirebaseAuthException e) {
-    switch (e.code) {
-      case 'invalid-email':
-        return 'That email address looks invalid.';
-      case 'user-not-found':
-      case 'wrong-password':
-      case 'invalid-credential':
-        return 'Incorrect email or password.';
-      case 'user-disabled':
-        return 'This account has been disabled.';
-      case 'email-already-in-use':
-        return 'An account already exists for that email.';
-      case 'weak-password':
-        return 'Please choose a stronger password.';
-      case 'too-many-requests':
-        return 'Too many attempts. Please try again later.';
-      case 'network-request-failed':
-        return 'Network error. Check your connection.';
-      default:
-        return e.message ?? 'Authentication failed. Please try again.';
     }
   }
 

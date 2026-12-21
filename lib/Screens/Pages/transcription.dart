@@ -16,7 +16,7 @@ import 'package:verbal/Services/transcription_service.dart';
 /// Real data (route arguments {'jobId': String, 'title': String}, sent by the
 /// Queue and Transcription pages):
 /// - the transcript, language, duration and word timings are loaded from the
-///   saved result with `JobQueue.instance.loadTranscript(jobId)`,
+///   saved result with `TranscriptQueue.instance.loadTranscript(jobId)`,
 /// - the audio player plays the real file; tap a word, a timestamp or the
 ///   waveform to jump to that moment, the current word follows playback and
 ///   the list scrolls with it.
@@ -84,7 +84,7 @@ class _TranscriptPageState extends State<TranscriptPage>
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
 
-  final JobQueue _queue = JobQueue.instance;
+  final TranscriptQueue _queue = TranscriptQueue.instance;
 
   late final AnimationController _intro;
   late final AnimationController _playC;
@@ -185,7 +185,7 @@ class _TranscriptPageState extends State<TranscriptPage>
       _buildDemo(title);
     } else {
       await _queue.ensureLoaded();
-      final QueueJob? job = _queue.byId(jobId);
+      final QueueTranscript? job = _queue.byId(jobId);
       final Transcript? t = job == null ? null : await _queue.loadTranscript(jobId);
       if (!mounted) return;
       if (job == null || t == null) {
@@ -225,7 +225,7 @@ class _TranscriptPageState extends State<TranscriptPage>
     });
   }
 
-  void _buildReal(QueueJob job, Transcript t) {
+  void _buildReal(QueueTranscript job, Transcript t) {
     _demo = false;
     _title = job.title;
 

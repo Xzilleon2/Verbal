@@ -6,17 +6,6 @@ import 'package:path_provider/path_provider.dart';
 
 import 'transcription_queue.dart';
 
-/// Remembers which notifications you have seen or dismissed.
-///
-/// The notifications themselves are not stored: they are built from the live
-/// [JobQueue] (finished and failed jobs). This store only keeps
-///
-/// - the time you last opened the Notifications page (anything newer is
-///   "unread"), and
-/// - the notifications you dismissed.
-///
-/// Saved in `verbal/notifications.json` next to the queue index.
-/// Needs: path_provider.
 class NotificationStore extends ChangeNotifier {
   NotificationStore._();
   static final NotificationStore instance = NotificationStore._();
@@ -29,28 +18,28 @@ class NotificationStore extends ChangeNotifier {
   bool get loaded => _loaded;
   DateTime get seenAt => _seenAt;
 
-  /// When a finished or failed job happened.
-  static DateTime timeOf(QueueJob j) => j.finishedAt ?? j.createdAt;
+  /// When a finished or failed transcript happened.
+  static DateTime timeOf(QueueTranscript t) => t.finishedAt ?? t.createdAt;
 
   /// A retry that fails again is a new notification, so the time is part of
   /// the key.
-  static String keyOf(QueueJob j) =>
-      '${j.id}:${j.status.name}:${timeOf(j).millisecondsSinceEpoch}';
+  static String keyOf(QueueTranscript t) =>
+      '${t.id}:${t.status.name}:${timeOf(t).millisecondsSinceEpoch}';
 
-  bool isDismissed(QueueJob j) => _dismissed.contains(keyOf(j));
+  bool isDismissed(QueueTranscript t) => _dismissed.contains(keyOf(t));
 
-  /// Finished and failed jobs you have not dismissed, newest first.
-  List<QueueJob> terminal(JobQueue q) {
-    final list = <QueueJob>[
+  /// Finished and failed transcripts you have not dismissed, newest first.
+  List<QueueTranscript> terminal(TranscriptQueue q) {
+    final list = <QueueTranscript>[
       ...q.completed,
       ...q.failed,
-    ].where((j) => !isDismissed(j)).toList();
+    ].where((t) => !isDismissed(t)).toList();
     list.sort((a, b) => timeOf(b).compareTo(timeOf(a)));
     return list;
   }
 
-  int unread(JobQueue q) =>
-      terminal(q).where((j) => timeOf(j).isAfter(_seenAt)).length;
+  int unread(TranscriptQueue q) =>
+      terminal(q).where((t) => timeOf(t).isAfter(_seenAt)).length;
 
   // ---------- storage ----------
 
@@ -103,23 +92,23 @@ class NotificationStore extends ChangeNotifier {
     await _save();
   }
 
-  Future<void> dismiss(QueueJob j) async {
+  Future<void> dismiss(QueueTranscript t) async {
     await ensureLoaded();
-    _dismissed.add(keyOf(j));
+    _dismissed.add(keyOf(t));
     notifyListeners();
     await _save();
   }
 
-  Future<void> dismissAll(Iterable<QueueJob> jobs) async {
+  Future<void> dismissAll(Iterable<QueueTranscript> transcripts) async {
     await ensureLoaded();
-    _dismissed.addAll(jobs.map(keyOf));
+    _dismissed.addAll(transcripts.map(keyOf));
     notifyListeners();
     await _save();
   }
 
-  Future<void> restore(QueueJob j) async {
+  Future<void> restore(QueueTranscript t) async {
     await ensureLoaded();
-    _dismissed.remove(keyOf(j));
+    _dismissed.remove(keyOf(t));
     notifyListeners();
     await _save();
   }

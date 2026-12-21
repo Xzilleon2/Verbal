@@ -1,31 +1,14 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'transcription_service.dart';
 
-/// Per-user limits, so one person cannot use up Groq's shared daily limit.
+/// Per-user limits: daily audio time and the number of recordings kept.
 ///
-/// Two separate limits:
-///
-/// 1. AUDIO TIME (resets every UTC day)
-///    Groq's limit is for the whole organisation: 28,800 audio-seconds a day.
-///    per user = 28,800 x 0.85 safety / 10 expected users = 2,448 s (~40 min)
-///    10 users x 40 min = 24,000 s, which stays under Groq's limit even if
-///    everyone hits their cap. Change [expectedUsers] as your app grows.
-///
-/// 2. UPLOAD SLOTS (never resets by itself)
-///    Each user can keep [maxUploads] transcribed files (10) in total. A slot
-///    is used when a file is accepted and freed when:
-///      - the upload is cancelled or fails ([refund]), or
-///      - the user deletes a finished recording ([release]).
-///    [syncUploads] repairs the counter so it always matches the number of
-///    finished recordings the user really has.
-///
-/// Stored in Firestore at `usage/{uid}` = {day, seconds, uploads}.
-/// `day` and `seconds` belong together (daily). `uploads` is independent.
-///
-/// The UI can listen to [changes] and reload whenever the stored usage changes.
+/// The counters live in the `usage` table. They are changed only by database
+/// functions (reserve_usage, adjust_usage, sync_uploads), which lock the row,
+/// so several files at once cannot slip past the caps and a user cannot write
+/// the counters directly. See 20261221194500_queue_support.sql.
 class UsageLimiter {
   UsageLimiter._();
   static final UsageLimiter instance = UsageLimiter._();
@@ -40,25 +23,17 @@ class UsageLimiter {
   static const int maxUploads = 10; // files a user can keep at once
   static const int perFileBytes = TranscriptionService.maxBytes; // 25 MB
 
-  FirebaseFirestore get _db => FirebaseFirestore.instance;
+  SupabaseClient get _db => Supabase.instance.client;
 
   /// Bumped after every successful change to the stored usage. The limit card
   /// listens to this, so it reloads exactly when the write has finished.
   final ValueNotifier<int> changes = ValueNotifier<int>(0);
   void _changed() => changes.value++;
 
-  /// Groq resets by UTC day, so the audio time does too.
-  String get _today => DateTime.now().toUtc().toIso8601String().substring(0, 10);
-
-  DocumentReference<Map<String, dynamic>> _ref(String uid) =>
-      _db.collection('usage').doc(uid);
-
-  String get _uid {
-    final u = FirebaseAuth.instance.currentUser;
-    if (u == null) {
+  void _requireUser() {
+    if (_db.auth.currentUser == null) {
       throw const TranscriptionException('Please log in to transcribe.');
     }
-    return u.uid;
   }
 
   /// Rough audio length from the file size (assumes 128 kbps, min 10 s).
@@ -72,44 +47,54 @@ class UsageLimiter {
   /// friendly message when over a limit. Holding it first stops several files
   /// uploading at once from slipping past the caps.
   Future<void> reserve({required int bytes, required double seconds}) async {
-    final String uid = _uid;
+    _requireUser();
     if (bytes > perFileBytes) {
       throw TranscriptionException(
           'This file is ${(bytes / 1048576).toStringAsFixed(1)} MB. '
           'The limit is ${perFileBytes ~/ 1048576} MB per file.');
     }
-    final ref = _ref(uid);
+
+    final Map<String, dynamic> r;
     try {
-      await _db.runTransaction((tx) async {
-        final d = (await tx.get(ref)).data() ?? const {};
-        final bool sameDay = d['day'] == _today;
-
-        // Audio time is daily: a new day starts from zero.
-        final double usedSec = sameDay ? (d['seconds'] as num? ?? 0).toDouble() : 0;
-        // Upload slots are NOT daily: always carried over.
-        final int usedUploads = (d['uploads'] as num? ?? 0).toInt();
-
-        if (usedUploads >= maxUploads) {
-          throw TranscriptionException(
-              'Upload limit reached: you can keep $maxUploads recordings. '
-              'Delete one to free a slot.');
-        }
-        if (usedSec + seconds > dailySeconds) {
-          final left = (dailySeconds - usedSec).clamp(0, dailySeconds);
-          throw TranscriptionException(
-              'Daily audio limit reached. You have ${_mins(left.toDouble())} left '
-              'today of ${_mins(dailySeconds.toDouble())}. '
-              'It resets at midnight UTC.');
-        }
-        tx.set(ref, {
-          'day': _today,
-          'seconds': usedSec + seconds,
-          'uploads': usedUploads + 1,
-        });
+      final res = await _db.rpc('reserve_usage', params: {
+        'p_seconds': seconds,
+        'p_max_uploads': maxUploads,
+        'p_daily_seconds': dailySeconds.toDouble(),
       });
-    } on FirebaseException {
+      r = Map<String, dynamic>.from(res as Map);
+    } on PostgrestException catch (e) {
+      debugPrint('reserve_usage failed: ${e.code} ${e.message}');
+      // The function is missing: the queue_support migration was not pushed.
+      if (e.code == 'PGRST202' || e.code == '42883') {
+        throw const TranscriptionException(
+            'Usage limits are not set up on the server yet. '
+            'Run the latest database migration.');
+      }
+      // Signed out or the session expired.
+      if (e.code == '28000' || e.code == '401' || e.code == 'PGRST301') {
+        throw const TranscriptionException(
+            'Your session expired. Please sign in again.');
+      }
+      throw const TranscriptionException(
+          'Could not check your limit. Please try again.');
+    } catch (e) {
+      debugPrint('reserve_usage failed: $e');
       throw const TranscriptionException(
           'Could not check your limit. Check your connection and try again.');
+    }
+
+    if (r['ok'] != true) {
+      if (r['reason'] == 'uploads') {
+        throw TranscriptionException(
+            'Upload limit reached: you can keep $maxUploads recordings. '
+            'Delete one to free a slot.');
+      }
+      final double usedSec = (r['used_seconds'] as num? ?? 0).toDouble();
+      final left = (dailySeconds - usedSec).clamp(0, dailySeconds);
+      throw TranscriptionException(
+          'Daily audio limit reached. You have ${_mins(left.toDouble())} left '
+          'today of ${_mins(dailySeconds.toDouble())}. '
+          'It resets at midnight UTC.');
     }
     _changed();
   }
@@ -135,21 +120,14 @@ class UsageLimiter {
   /// Sets the upload counter to [doneCount], the number of finished
   /// recordings the user really has. Repairs a stale or drifted counter (for
   /// example after an offline delete, or leftovers from an older version).
-  /// Only writes when the stored value is different.
+  /// The database only writes when the stored value is different.
   Future<void> syncUploads(int doneCount) async {
     final int target = doneCount < 0 ? 0 : doneCount;
     try {
-      final ref = _ref(_uid);
-      bool wrote = false;
-      await _db.runTransaction((tx) async {
-        final d = (await tx.get(ref)).data();
-        final int current = (d?['uploads'] as num? ?? 0).toInt();
-        if (d != null && current == target) return;
-        tx.set(ref, {'uploads': target}, SetOptions(merge: true));
-        wrote = true;
-      });
-      if (wrote) _changed();
-    } catch (_) {
+      final wrote = await _db.rpc('sync_uploads', params: {'p_target': target});
+      if (wrote == true) _changed();
+    } catch (e) {
+      debugPrint('sync_uploads failed: $e');
       // Best effort. The next sync tries again.
     }
   }
@@ -159,40 +137,26 @@ class UsageLimiter {
     required int deltaUploads,
   }) async {
     try {
-      final ref = _ref(_uid);
-      bool wrote = false;
-      await _db.runTransaction((tx) async {
-        final d = (await tx.get(ref)).data();
-        if (d == null) return;
-        final update = <String, dynamic>{};
-
-        // Upload slots are always adjusted, whatever the day.
-        if (deltaUploads != 0) {
-          final u = ((d['uploads'] as num? ?? 0) + deltaUploads).toInt();
-          update['uploads'] = u < 0 ? 0 : u;
-        }
-        // Audio time is only adjusted for today's counter.
-        if (deltaSeconds != 0 && d['day'] == _today) {
-          final s = ((d['seconds'] as num? ?? 0) + deltaSeconds).toDouble();
-          update['seconds'] = s < 0 ? 0 : s;
-        }
-        if (update.isNotEmpty) {
-          tx.update(ref, update);
-          wrote = true;
-        }
+      // The database adjusts upload slots whatever the day, and audio time
+      // only for today's counter.
+      final wrote = await _db.rpc('adjust_usage', params: {
+        'p_delta_seconds': deltaSeconds,
+        'p_delta_uploads': deltaUploads,
       });
-      if (wrote) _changed();
-    } catch (_) {
+      if (wrote == true) _changed();
+    } catch (e) {
+      debugPrint('adjust_usage failed: $e');
       // Best effort. syncUploads repairs the upload counter later.
     }
   }
 
   /// For showing "12 of 40 min used today" and "7 of 10 uploads" in the UI.
   Future<UsageSnapshot> snapshot() async {
-    final d = (await _ref(_uid).get()).data() ?? const {};
-    final bool sameDay = d['day'] == _today;
+    _requireUser();
+    final res = await _db.rpc('get_usage');
+    final d = Map<String, dynamic>.from(res as Map);
     return UsageSnapshot(
-      usedSeconds: sameDay ? (d['seconds'] as num? ?? 0).toDouble() : 0,
+      usedSeconds: (d['seconds'] as num? ?? 0).toDouble(),
       usedUploads: (d['uploads'] as num? ?? 0).toInt(),
     );
   }

@@ -50,7 +50,7 @@ class _NotificationsPageState extends State<NotificationsPage>
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
 
-  final JobQueue _queue = JobQueue.instance;
+  final TranscriptQueue _queue = TranscriptQueue.instance;
   final NotificationStore _store = NotificationStore.instance;
 
   late final AnimationController _intro;
@@ -91,11 +91,11 @@ class _NotificationsPageState extends State<NotificationsPage>
 
   // ---------- data ----------
 
-  bool _isRunning(QueueJob j) =>
-      j.status == JobStatus.uploading || j.status == JobStatus.transcribing;
+  bool _isRunning(QueueTranscript j) =>
+      j.status == TranscriptStatus.uploading || j.status == TranscriptStatus.transcribing;
 
   /// Running jobs first, then waiting ones (oldest first, the order they start).
-  List<QueueJob> get _inProgress {
+  List<QueueTranscript> get _inProgress {
     final list = _queue.active;
     list.sort((a, b) {
       final ra = _isRunning(a) ? 0 : 1;
@@ -106,11 +106,11 @@ class _NotificationsPageState extends State<NotificationsPage>
     return list;
   }
 
-  List<QueueJob> get _terminal => _store.terminal(_queue);
-  List<QueueJob> get _ready =>
-      _terminal.where((j) => j.status == JobStatus.done).toList();
-  List<QueueJob> get _failed =>
-      _terminal.where((j) => j.status == JobStatus.failed).toList();
+  List<QueueTranscript> get _terminal => _store.terminal(_queue);
+  List<QueueTranscript> get _ready =>
+      _terminal.where((j) => j.status == TranscriptStatus.done).toList();
+  List<QueueTranscript> get _failed =>
+      _terminal.where((j) => j.status == TranscriptStatus.failed).toList();
 
   String _when(DateTime d) {
     final now = DateTime.now();
@@ -163,7 +163,7 @@ class _NotificationsPageState extends State<NotificationsPage>
 
   // ---------- actions ----------
 
-  void _open(String route, QueueJob j) => Navigator.pushNamed(context, route,
+  void _open(String route, QueueTranscript j) => Navigator.pushNamed(context, route,
       arguments: {'title': j.title, 'jobId': j.id});
 
   void _toast(String m) {
@@ -243,7 +243,7 @@ class _NotificationsPageState extends State<NotificationsPage>
       ));
   }
 
-  void _dismissOne(QueueJob j) {
+  void _dismissOne(QueueTranscript j) {
     _store.dismiss(j);
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
@@ -260,13 +260,13 @@ class _NotificationsPageState extends State<NotificationsPage>
       ));
   }
 
-  Future<void> _removeJob(QueueJob j, {required bool running}) async {
+  Future<void> _removeJob(QueueTranscript j, {required bool running}) async {
     final ok = await _confirm(
-      title: j.status == JobStatus.failed ? 'Remove this file?' : 'Cancel this job?',
-      message: j.status == JobStatus.failed
+      title: j.status == TranscriptStatus.failed ? 'Remove this file?' : 'Cancel this job?',
+      message: j.status == TranscriptStatus.failed
           ? '"${j.title}" and its audio will be removed from this device.'
           : '"${j.title}" will be taken out of the queue and its audio removed.',
-      action: j.status == JobStatus.failed ? 'Remove' : 'Cancel job',
+      action: j.status == TranscriptStatus.failed ? 'Remove' : 'Cancel job',
       danger: true,
     );
     if (!ok) return;
@@ -378,7 +378,7 @@ class _NotificationsPageState extends State<NotificationsPage>
 
     // Finished and failed together, newest first, grouped by day.
     final terminal = _terminal.where((j) {
-      if (j.status == JobStatus.done) return showReady;
+      if (j.status == TranscriptStatus.done) return showReady;
       return showFailed;
     }).toList();
 
@@ -545,9 +545,9 @@ class _NotificationsPageState extends State<NotificationsPage>
   }
 
   /// Uploading, transcribing or waiting. Updates live.
-  Widget _activeCard(QueueJob j, List<QueueJob> ordered) {
-    final bool uploading = j.status == JobStatus.uploading;
-    final bool transcribing = j.status == JobStatus.transcribing;
+  Widget _activeCard(QueueTranscript j, List<QueueTranscript> ordered) {
+    final bool uploading = j.status == TranscriptStatus.uploading;
+    final bool transcribing = j.status == TranscriptStatus.transcribing;
     final bool running = uploading || transcribing;
 
     final String title = uploading
@@ -629,8 +629,8 @@ class _NotificationsPageState extends State<NotificationsPage>
   }
 
   /// Finished or failed. Swipe left to dismiss.
-  Widget _terminalCard(QueueJob j) {
-    final bool failed = j.status == JobStatus.failed;
+  Widget _terminalCard(QueueTranscript j) {
+    final bool failed = j.status == TranscriptStatus.failed;
     final DateTime at = NotificationStore.timeOf(j);
     final bool fresh = _seenBefore != null && at.isAfter(_seenBefore!);
     final Color tone = failed ? _C.error : _C.accent;

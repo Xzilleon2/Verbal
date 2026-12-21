@@ -1,36 +1,20 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 
-/// Calls Groq's Whisper speech-to-text API (OpenAI-compatible endpoint).
-///
-/// pubspec.yaml:
-///   dependencies:
-///     dio: ^5.4.0
-///
-/// FOR TESTING ONLY: this calls Groq straight from the app, so the key is
-/// inside the app and can be extracted. For anything you share, move
-/// [transcribe] into a backend (e.g. a Firebase Cloud Function) and make
-/// this class call your backend URL instead of Groq.
-///
-/// Run with your key (never hard-code or commit it):
-///   flutter run --dart-define=GROQ_API_KEY=your_key_here
 class TranscriptionService {
   TranscriptionService({Dio? dio}) : _dio = dio ?? Dio();
 
   final Dio _dio;
 
   /// The API key for Groq.
-  //static const String _apiKey = String.fromEnvironment('GROQ_API_KEY');
-  static const String _apiKey = '';
+  static String get _apiKey => dotenv.env['GROQ_API_KEY'] ?? '';
   static const String _endpoint =
       'https://api.groq.com/openai/v1/audio/transcriptions';
 
   /// Free tier direct-upload limit (check Groq's docs, limits can change).
   static const int maxBytes = 25 * 1024 * 1024;
-
-  /// `whisper-large-v3-turbo` is faster/cheaper, `whisper-large-v3` is more
-  /// accurate.
   static const String model = 'whisper-large-v3-turbo';
 
   /// Uploads [file] and returns the transcript.

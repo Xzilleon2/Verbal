@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:verbal/Models/user.dart';
+import 'package:verbal/Models/User/user.dart';
 import 'package:verbal/Screens/Authentication/login.dart';
 import 'package:verbal/Screens/Authentication/onbording.dart';
 import 'package:verbal/Screens/Pages/homepage.dart';

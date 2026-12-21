@@ -35,7 +35,7 @@ import 'package:verbal/Services/transcription_queue.dart';
 ///
 /// Live word-by-word transcription is NOT possible with a file-upload API
 /// such as Groq's Whisper, so the transcript is created after you stop (on the
-/// queue). On save, the file is added to [JobQueue] and the Queue page opens.
+/// queue). On save, the file is added to [TranscriptQueue] and the Queue page opens.
 class RecordPage extends StatefulWidget {
   const RecordPage({super.key});
 
@@ -360,7 +360,7 @@ class _RecordPageState extends State<RecordPage> with TickerProviderStateMixin {
     final String title =
         _title.text.trim().isEmpty ? 'Untitled' : _title.text.trim();
     try {
-      await JobQueue.instance.add(
+      await TranscriptQueue.instance.add(
         path: finalPath!,
         title: title,
         deleteSource: true,

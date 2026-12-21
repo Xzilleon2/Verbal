@@ -29,7 +29,7 @@ import 'package:verbal/Services/transcription_service.dart';
 ///   accept, and files over [TranscriptionService.maxBytes] (25 MB on the free
 ///   tier), are shown in red and cannot be selected.
 /// - "Transcribe" copies every selected file into the app and adds it to
-///   `JobQueue.instance`; the Queue page then uploads and transcribes them one
+///   `TranscriptQueue.instance`; the Queue page then uploads and transcribes them one
 ///   by one. Closing this page does not cancel anything.
 ///
 /// Video: MP4 and WEBM are sent as they are (the API reads the audio track),
@@ -125,7 +125,7 @@ class _ImportPageState extends State<ImportPage> with TickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 350),
     );
-    JobQueue.instance.ensureLoaded();
+    TranscriptQueue.instance.ensureLoaded();
   }
 
   @override
@@ -243,7 +243,7 @@ class _ImportPageState extends State<ImportPage> with TickerProviderStateMixin {
     try {
       for (final f in _chosen) {
         // Copies the file into the app and starts it when its turn comes.
-        await JobQueue.instance.add(path: f.path, title: f.title);
+        await TranscriptQueue.instance.add(path: f.path, title: f.title);
       }
     } catch (e) {
       if (mounted) {

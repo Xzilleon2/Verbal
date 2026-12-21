@@ -1,27 +1,30 @@
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
-import 'package:verbal/Models/user.dart' as model;
-import 'package:verbal/Services/app_data.dart';
+import 'package:verbal/Controllers/user_controller.dart';
+import 'package:verbal/Models/User/user.dart' as model;
+import 'package:verbal/Services/Auth/auth.dart';
 import 'package:verbal/Services/transcription_queue.dart';
 
 /// Verbal profile screen.
 ///
-/// Reads from the local object ([AppData.user]):
+/// Reads from the [UserController] (the local copy of the profile row):
 /// - Name, email, initials, signed-in state.
-/// - Edit name goes through `AppData.updateName` (Firestore + local copy).
+/// - Edit name goes through `UserController.updateName` (database + local copy).
 ///
-/// Still asked from Firebase Auth (not stored locally):
+/// Asked from the [AuthController] (Supabase Auth, not stored in the profile):
 /// - "Email verified" status and sending the verification email.
 /// - Whether the account has a password (for "Change password").
-/// - Password reset email, sign out and delete account.
+/// - Sign out and delete account.
+/// - "Change password" opens the forgot-password page, which emails a 6-digit
+///   code and asks for the code and the new password.
 ///
-/// Stats come from the queue. Routes used: '/login'.
+/// Stats come from the queue. Routes used: '/login', '/forgot-password'.
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
 
   static const String loginRoute = '/login';
+  static const String forgotRoute = '/forgot-password';
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -43,24 +46,17 @@ class _C {
 
 class _ProfilePageState extends State<ProfilePage>
     with TickerProviderStateMixin {
-  final JobQueue _queue = JobQueue.instance;
-  final AppData _data = AppData.instance;
+  final TranscriptQueue _queue = TranscriptQueue.instance;
+  late final UserController _users;
 
   late final AnimationController _intro;
   bool _busy = false;
 
   /// Local user object (null when nobody is signed in / not loaded yet).
-  model.User? get _user => _data.user;
+  model.User? get _user => _users.user;
 
-  /// Firebase user, only for verification status, providers and auth actions.
-  User? get _fbUser {
-    try {
-      if (Firebase.apps.isEmpty) return null;
-      return FirebaseAuth.instance.currentUser;
-    } catch (_) {
-      return null;
-    }
-  }
+  /// Supabase Auth actions and status (verified, has a password).
+  AuthController get _auth => context.read<AuthController>();
 
   @override
   void initState() {
@@ -68,8 +64,9 @@ class _ProfilePageState extends State<ProfilePage>
     _intro = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 1500))
       ..forward();
+    _users = context.read<UserController>();
     _queue.addListener(_refresh);
-    _data.addListener(_refresh);
+    _users.addListener(_refresh);
     _queue.ensureLoaded();
   }
 
@@ -80,7 +77,7 @@ class _ProfilePageState extends State<ProfilePage>
   @override
   void dispose() {
     _queue.removeListener(_refresh);
-    _data.removeListener(_refresh);
+    _users.removeListener(_refresh);
     _intro.dispose();
     super.dispose();
   }
@@ -103,7 +100,7 @@ class _ProfilePageState extends State<ProfilePage>
 
   int get _bytes {
     int b = 0;
-    for (final j in _queue.jobs) {
+    for (final j in _queue.transcripts) {
       b += j.sizeBytes;
     }
     return b;
@@ -116,10 +113,9 @@ class _ProfilePageState extends State<ProfilePage>
     return '${mb.toStringAsFixed(1)} MB';
   }
 
-  bool get _verified => _fbUser?.emailVerified ?? false;
+  bool get _verified => _auth.isEmailVerified;
 
-  bool get _hasPassword =>
-      _fbUser?.providerData.any((p) => p.providerId == 'password') ?? false;
+  bool get _hasPassword => _auth.hasPassword;
 
   // ---------- helpers ----------
 
@@ -220,75 +216,21 @@ class _ProfilePageState extends State<ProfilePage>
   Future<void> _editName() async {
     final u = _user;
     if (u == null) return;
-    final controller = TextEditingController(text: u.displayName ?? '');
+    // The sheet owns its text controller (see _EditNameSheet), so it is
+    // disposed only after the sheet has fully closed.
     final String? result = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       backgroundColor: _C.secondaryBg,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
-      builder: (c) => Padding(
-        padding: EdgeInsets.fromLTRB(
-            20, 20, 20, 20 + MediaQuery.of(c).viewInsets.bottom),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Edit name',
-                style: TextStyle(
-                    fontFamily: 'Newsreader',
-                    fontFamilyFallback: ['Georgia', 'serif'],
-                    fontSize: 24,
-                    color: _C.text)),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              height: 52,
-              decoration: BoxDecoration(
-                color: _C.card,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: _C.divider),
-              ),
-              child: TextField(
-                controller: controller,
-                autofocus: true,
-                textCapitalization: TextCapitalization.words,
-                cursorColor: _C.accent,
-                style: const TextStyle(color: _C.text),
-                onSubmitted: (v) => Navigator.pop(c, v.trim()),
-                decoration: const InputDecoration(
-                  border: InputBorder.none,
-                  hintText: 'Your name',
-                  hintStyle: TextStyle(color: _C.muted),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            _Pressable(
-              onTap: () => Navigator.pop(c, controller.text.trim()),
-              child: Container(
-                height: 52,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: _C.text,
-                  borderRadius: BorderRadius.circular(26),
-                ),
-                child: const Text('Save',
-                    style: TextStyle(
-                        color: _C.bg,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600)),
-              ),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => _EditNameSheet(initial: u.displayName ?? ''),
     );
-    controller.dispose();
+    if (!mounted) return;
     if (result == null || result.isEmpty || result == u.displayName) return;
     try {
-      // Saves to Firestore and updates the local object (notifies listeners).
-      await _data.updateName(result);
+      // Saves to the database and updates the local object (notifies listeners).
+      await _users.updateName(result);
       _toast('Name updated');
     } catch (_) {
       _toast('Could not update your name', error: true);
@@ -297,26 +239,26 @@ class _ProfilePageState extends State<ProfilePage>
 
   Future<void> _verifyEmail() async {
     try {
-      await _fbUser?.sendEmailVerification();
+      await _auth.resendVerification();
       _toast('Verification email sent to ${_user?.email}');
-    } on FirebaseAuthException catch (e) {
-      _toast(e.message ?? 'Could not send the email', error: true);
+    } on AuthFailure catch (e) {
+      _toast(e.message, error: true);
+    } catch (_) {
+      _toast('Could not send the email', error: true);
     }
   }
 
-  Future<void> _resetPassword() async {
+  /// "Change password": the forgot-password page emails a 6-digit code to this
+  /// address, then asks for the code and the new password.
+  void _resetPassword() {
     final mail = _user?.email;
     if (mail == null) return;
-    try {
-      await FirebaseAuth.instance.sendPasswordResetEmail(email: mail);
-      _toast('Password reset email sent to $mail');
-    } on FirebaseAuthException catch (e) {
-      _toast(e.message ?? 'Could not send the email', error: true);
-    }
+    Navigator.pushNamed(context, ProfilePage.forgotRoute, arguments: mail);
   }
 
+  /// Removes every transcript (audio, transcript, and the cloud copy) one by one.
   Future<void> _wipeLocal() async {
-    for (final j in List<QueueJob>.from(_queue.jobs)) {
+    for (final j in List<QueueTranscript>.from(_queue.transcripts)) {
       await _queue.remove(j);
     }
   }
@@ -325,7 +267,7 @@ class _ProfilePageState extends State<ProfilePage>
     final ok = await _confirm(
       title: 'Delete all transcripts?',
       message:
-          'Every transcript and audio copy on this device will be permanently deleted.',
+          'Every transcript and audio copy will be permanently deleted from this device and from your account.',
       action: 'Delete everything',
     );
     if (!ok) return;
@@ -350,39 +292,38 @@ class _ProfilePageState extends State<ProfilePage>
     );
     if (!ok) return;
     try {
-      await FirebaseAuth.instance.signOut();
-    } catch (_) {}
-    _data.clear();
-    await JobQueue.instance.switchUser();
+      // Signs out of Supabase and clears the user. The queue and the
+      // recordings follow by themselves (AppData watches the account).
+      await _auth.logout();
+    } catch (_) {
+      _users.clear(); // could not reach the server: still sign out here
+    }
     if (mounted) _goLogin();
   }
 
   Future<void> _deleteAccount() async {
-    final fbUser = _fbUser;
-    if (fbUser == null) return;
+    final uid = _user?.uid;
+    if (uid == null) return;
     final ok = await _confirm(
       title: 'Delete your account?',
       message:
-          'Your account and every transcript on this device will be permanently deleted. This cannot be undone.',
+          'Your account, every transcript and every audio copy will be permanently deleted. This cannot be undone.',
       action: 'Delete account',
     );
     if (!ok) return;
     setState(() => _busy = true);
     try {
-      await fbUser.delete();
-      await _wipeLocal();
-      _data.clear();
-      await JobQueue.instance.switchUser();
+      // Server first: if it fails, nothing on this device is touched. It
+      // removes the auth user and, by cascade, the profile, recordings,
+      // segments and usage, then signs out here.
+      await _auth.deleteAccount();
+      await _queue.deleteLocalFolder(uid); // audio, transcripts, transcripts.json
       if (mounted) _goLogin();
-    } on FirebaseAuthException catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() => _busy = false);
-      _toast(
-        e.code == 'requires-recent-login'
-            ? 'For security, sign out, sign in again, then delete your account.'
-            : (e.message ?? 'Could not delete the account'),
-        error: true,
-      );
+      _toast('Could not delete the account. Check your connection and try again.',
+          error: true);
     }
   }
 
@@ -742,6 +683,91 @@ class _PressableState extends State<_Pressable> {
         duration: const Duration(milliseconds: 120),
         curve: Curves.easeOut,
         child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Bottom sheet for editing the name. It is a StatefulWidget so that the
+/// TextEditingController lives and dies with the sheet itself. Disposing the
+/// controller from the page right after the sheet is popped breaks Flutter,
+/// because the sheet is still animating out at that moment.
+class _EditNameSheet extends StatefulWidget {
+  final String initial;
+  const _EditNameSheet({required this.initial});
+
+  @override
+  State<_EditNameSheet> createState() => _EditNameSheetState();
+}
+
+class _EditNameSheetState extends State<_EditNameSheet> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _save() => Navigator.pop(context, _controller.text.trim());
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+          20, 20, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Edit name',
+              style: TextStyle(
+                  fontFamily: 'Newsreader',
+                  fontFamilyFallback: ['Georgia', 'serif'],
+                  fontSize: 24,
+                  color: _C.text)),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            height: 52,
+            decoration: BoxDecoration(
+              color: _C.card,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: _C.divider),
+            ),
+            child: TextField(
+              controller: _controller,
+              autofocus: true,
+              textCapitalization: TextCapitalization.words,
+              cursorColor: _C.accent,
+              style: const TextStyle(color: _C.text),
+              onSubmitted: (_) => _save(),
+              decoration: const InputDecoration(
+                border: InputBorder.none,
+                hintText: 'Your name',
+                hintStyle: TextStyle(color: _C.muted),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          _Pressable(
+            onTap: _save,
+            child: Container(
+              height: 52,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _C.text,
+                borderRadius: BorderRadius.circular(26),
+              ),
+              child: const Text('Save',
+                  style: TextStyle(
+                      color: _C.bg,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600)),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -5,25 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:verbal/Services/transcription_queue.dart';
 import 'package:verbal/Services/usage_limiter.dart';
 
-/// Shows the user's limits: 10 saved recordings and ~40 minutes of audio a day.
-///
-/// - Upload slots do NOT reset by time. A slot is used by every finished
-///   transcript and freed when the user deletes that recording.
-/// - Audio time resets every day at midnight UTC.
-///
-/// - Home page: `const DailyLimitCard()` always shows how many upload slots
-///   and minutes are left.
-/// - Queue page: `const DailyLimitCard(banner: true)` shows nothing until the
-///   user is close to a limit, then a warning, then a "limit reached" message
-///   that says how to get going again (delete a recording, or wait for the
-///   audio reset).
-///
-/// It reloads itself:
-/// - whenever [UsageLimiter.changes] fires (right after the stored usage has
-///   been written), and
-/// - when a job is added, finishes, fails or is removed (a short fallback, in
-///   case the change does not touch the limiter).
-/// It hides itself when the user is signed out or offline.
 class DailyLimitCard extends StatefulWidget {
   final bool banner;
   const DailyLimitCard({super.key, this.banner = false});
@@ -49,14 +30,14 @@ class _DailyLimitCardState extends State<DailyLimitCard> {
   @override
   void initState() {
     super.initState();
-    JobQueue.instance.addListener(_onQueue);
+    TranscriptQueue.instance.addListener(_onQueue);
     UsageLimiter.instance.changes.addListener(_onUsageChanged);
     _load();
   }
 
   @override
   void dispose() {
-    JobQueue.instance.removeListener(_onQueue);
+    TranscriptQueue.instance.removeListener(_onQueue);
     UsageLimiter.instance.changes.removeListener(_onUsageChanged);
     _later?.cancel();
     super.dispose();
@@ -70,8 +51,9 @@ class _DailyLimitCardState extends State<DailyLimitCard> {
 
   /// Fallback for queue changes that do not go through the limiter.
   void _onQueue() {
-    final q = JobQueue.instance;
-    final key = '${q.jobs.length}-${q.jobs.map((j) => j.status.index).join()}';
+    final q = TranscriptQueue.instance;
+    final key =
+        '${q.transcripts.length}-${q.transcripts.map((j) => j.status.index).join()}';
     if (key == _key) return; // progress ticks do not matter here
     _key = key;
     _later?.cancel();

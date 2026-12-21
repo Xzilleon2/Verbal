@@ -16,7 +16,7 @@ import 'package:verbal/Services/transcription_service.dart';
 /// - undo / redo (history is captured while you type),
 /// - find & replace across the whole transcript,
 /// - remove filler words (um, uh, erm, hmm),
-/// - Save writes the changes back with `JobQueue.saveTranscript`; leaving with
+/// - Save writes the changes back with `TranscriptQueue.saveTranscript`; leaving with
 ///   unsaved changes asks what to do.
 ///
 /// Pop result: `true` when the transcript was saved, so the Transcript page can
@@ -57,7 +57,7 @@ class _Seg {
 }
 
 class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
-  final JobQueue _queue = JobQueue.instance;
+  final TranscriptQueue _queue = TranscriptQueue.instance;
 
   late final AnimationController _intro;
   final TextEditingController _find = TextEditingController();

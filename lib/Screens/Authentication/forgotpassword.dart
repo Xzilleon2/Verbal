@@ -1,35 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:verbal/Services/Auth/auth.dart';
 
-/// Forgot password: sends a Firebase password-reset email.
-///
-/// - Enter your email and tap "Send reset link". The email is validated first;
-///   an invalid address shakes the form and shows a message.
-/// - Success: the page swaps to "Check your inbox" with the address, a
-///   Resend button (30 second cooldown, so nobody spams the service),
-///   "Use a different email" and "Back to sign in".
-/// - The link is only sent when an account exists for that email. If there is
-///   none, the page shows "No account found with that email" and sends nothing.
-///   (This needs "Email enumeration protection" to be OFF in the Firebase
-///   console, see the note at the bottom of this comment.)
-/// - Clear messages for no internet, too many attempts and other errors.
-/// - If you open it with an email as the route argument, the field is
-///   pre-filled:  Navigator.pushNamed(context, '/forgot-password',
-///   arguments: emailController.text.trim());
-///
-/// Register:  '/forgot-password': (_) => const ForgotPasswordPage()
-///
-/// Needs: firebase_auth (Firebase already initialised in main()).
-/// The email text and the reset page are set in the Firebase console under
-/// Authentication > Templates > Password reset.
-///
-/// IMPORTANT: Firebase console > Authentication > Settings > User actions >
-/// turn OFF "Email enumeration protection". While it is ON, Firebase hides
-/// whether an email exists and never reports user-not-found, so this page could
-/// not tell the user that the account does not exist.
 class ForgotPasswordPage extends StatefulWidget {
   const ForgotPasswordPage({super.key});
 
@@ -119,29 +94,15 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage>
     });
   }
 
-  /// Returns null when the reset email was sent, otherwise a message for the
-  /// user. Firebase only sends the email when the account exists, so nothing
-  /// is sent to an address that has no account.
+  /// Returns null when the request went through, otherwise a message for the
+  /// user. Supabase answers the same way whether or not the account exists.
   Future<String?> _request(String email) async {
+    final AuthController auth = context.read<AuthController>();
     try {
-      await FirebaseAuth.instance
-          .sendPasswordResetEmail(email: email.trim().toLowerCase());
+      await auth.sendPasswordReset(email);
       return null;
-    } on FirebaseAuthException catch (e) {
-      switch (e.code) {
-        case 'user-not-found':
-          return 'No account found with that email.';
-        case 'invalid-email':
-          return 'Enter a valid email';
-        case 'network-request-failed':
-          return 'No internet connection. Check it and try again.';
-        case 'too-many-requests':
-          return 'Too many attempts. Please wait a while and try again.';
-        case 'user-disabled':
-          return 'This account has been disabled.';
-        default:
-          return 'Could not send the email. Please try again.';
-      }
+    } on AuthFailure catch (e) {
+      return e.message; // already a friendly message
     } catch (_) {
       return 'Could not send the email. Please try again.';
     }
@@ -427,7 +388,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage>
             style: const TextStyle(
                 fontSize: 15, height: 1.5, color: _C.textSecondary),
             children: [
-              const TextSpan(text: 'We sent a password reset link to '),
+              const TextSpan(text: 'If an account exists for '),
               TextSpan(
                 text: _sentTo,
                 style: const TextStyle(
@@ -435,7 +396,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage>
               ),
               const TextSpan(
                   text:
-                      '. It can take a minute. Check your spam folder too.'),
+                      ', we sent a password reset link. It can take a minute. Check your spam folder too.'),
             ],
           ),
         ),

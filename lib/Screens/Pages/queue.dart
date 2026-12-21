@@ -6,10 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:verbal/Screens/Pages/Cards/daily_limit_card.dart';
 import 'package:verbal/Services/transcription_queue.dart';
 
-/// Verbal processing queue screen, connected to the real [JobQueue].
+/// Verbal processing queue screen, connected to the real [TranscriptQueue].
 ///
 /// What is real:
-/// - Jobs come from [JobQueue.instance]: files added from the Record or Import
+/// - Jobs come from [TranscriptQueue.instance]: files added from the Record or Import
 ///   page upload to the speech-to-text API one at a time.
 /// - Upload progress, status changes, failures and finished transcripts all
 ///   update this page live. Jobs survive an app restart.
@@ -31,7 +31,7 @@ import 'package:verbal/Services/transcription_queue.dart';
 ///
 /// Opening a finished job passes `{'title': ..., 'jobId': ...}` to the
 /// transcript route. There, load the data with
-/// `JobQueue.instance.loadTranscript(jobId)`.
+/// `TranscriptQueue.instance.loadTranscript(jobId)`.
 class QueuePage extends StatefulWidget {
   const QueuePage({super.key});
 
@@ -61,7 +61,7 @@ enum _Filter { all, active, completed, failed }
 class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
   late final AnimationController _intro;
   late final AnimationController _loop;
-  final JobQueue _queue = JobQueue.instance;
+  final TranscriptQueue _queue = TranscriptQueue.instance;
 
   _Filter _filter = _Filter.all;
   bool _newestFirst = true;
@@ -70,7 +70,7 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
 
   String get _q => _search.text.trim().toLowerCase();
 
-  bool _match(QueueJob j) {
+  bool _match(QueueTranscript j) {
     final q = _q;
     if (q.isEmpty) return true;
     return j.title.toLowerCase().contains(q) ||
@@ -78,11 +78,11 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
         (j.error ?? '').toLowerCase().contains(q);
   }
 
-  DateTime _time(QueueJob j) => j.status == JobStatus.done
+  DateTime _time(QueueTranscript j) => j.status == TranscriptStatus.done
       ? (j.finishedAt ?? j.createdAt)
       : j.createdAt;
 
-  List<QueueJob> _prep(Iterable<QueueJob> src) {
+  List<QueueTranscript> _prep(Iterable<QueueTranscript> src) {
     final list = src.where(_match).toList();
     list.sort((a, b) => _newestFirst
         ? _time(b).compareTo(_time(a))
@@ -114,14 +114,14 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
 
   // ---------- actions ----------
 
-  Future<void> _remove(QueueJob j) async {
+  Future<void> _remove(QueueTranscript j) async {
     setState(() => _removing.add(j.id));
     await Future<void>.delayed(const Duration(milliseconds: 380));
     await _queue.remove(j);
     if (mounted) setState(() => _removing.remove(j.id));
   }
 
-  Future<void> _confirmDelete(QueueJob j) async {
+  Future<void> _confirmDelete(QueueTranscript j) async {
     final bool? ok = await showModalBottomSheet<bool>(
       context: context,
       backgroundColor: Colors.transparent,
@@ -136,10 +136,10 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
     if (ok == true && mounted) _remove(j);
   }
 
-  Future<void> _confirmCancel(QueueJob j) async {
+  Future<void> _confirmCancel(QueueTranscript j) async {
     // Cancelling a job that is already uploading or transcribing wastes the
     // work done so far, so ask first.
-    if (j.status == JobStatus.waiting) {
+    if (j.status == TranscriptStatus.waiting) {
       _remove(j);
       return;
     }
@@ -196,24 +196,24 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
     return l[0].toUpperCase() + l.substring(1);
   }
 
-  String _detail(QueueJob j) {
+  String _detail(QueueTranscript j) {
     switch (j.status) {
-      case JobStatus.uploading:
+      case TranscriptStatus.uploading:
         return 'Uploading · ${_mb(j.sizeBytes * j.progress)} of ${_mb(j.sizeBytes)} MB';
-      case JobStatus.transcribing:
+      case TranscriptStatus.transcribing:
         return 'Transcribing speech';
-      case JobStatus.waiting:
+      case TranscriptStatus.waiting:
         return _queue.paused
             ? 'Paused · ${_mb(j.sizeBytes)} MB'
             : 'Waiting · ${_mb(j.sizeBytes)} MB';
-      case JobStatus.done:
+      case TranscriptStatus.done:
         final parts = <String>[
           _duration(j.durationSec),
           _language(j.language),
           'finished ${_ago(j.finishedAt ?? j.createdAt)}',
         ].where((s) => s.isNotEmpty);
         return parts.join(' · ');
-      case JobStatus.failed:
+      case TranscriptStatus.failed:
         return j.error ?? 'Something went wrong.';
     }
   }
@@ -426,8 +426,8 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
   }
 
   Widget _toolsRow() {
-    final int shown = _prep(_queue.jobs).length;
-    final int total = _queue.jobs.length;
+    final int shown = _prep(_queue.transcripts).length;
+    final int total = _queue.transcripts.length;
     final String count = _q.isEmpty
         ? '$total ${total == 1 ? 'item' : 'items'}'
         : '$shown of $total';
@@ -544,7 +544,7 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
         ));
       }
       out.add(_sectionTitle('In progress'));
-      for (final QueueJob j in active) {
+      for (final QueueTranscript j in active) {
         out.add(_Appear(
           key: ValueKey('job-${j.id}'),
           delay: Duration(milliseconds: 60 * order++),
@@ -556,7 +556,7 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
 
     if (showDone && completed.isNotEmpty) {
       out.add(_sectionTitle('Completed'));
-      for (final QueueJob j in completed) {
+      for (final QueueTranscript j in completed) {
         out.add(_Appear(
           key: ValueKey('job-${j.id}'),
           delay: Duration(milliseconds: 60 * order++),
@@ -568,7 +568,7 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
 
     if (showFail && failed.isNotEmpty) {
       out.add(_sectionTitle('Needs attention'));
-      for (final QueueJob j in failed) {
+      for (final QueueTranscript j in failed) {
         out.add(_Appear(
           key: ValueKey('job-${j.id}'),
           delay: Duration(milliseconds: 60 * order++),
@@ -631,14 +631,14 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _batchCard(List<QueueJob> active) {
+  Widget _batchCard(List<QueueTranscript> active) {
     double sum = 0;
-    for (final QueueJob j in active) {
+    for (final QueueTranscript j in active) {
       switch (j.status) {
-        case JobStatus.transcribing:
+        case TranscriptStatus.transcribing:
           sum += 1;
           break;
-        case JobStatus.uploading:
+        case TranscriptStatus.uploading:
           sum += j.progress;
           break;
         default:
@@ -725,16 +725,16 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _iconBox(QueueJob j) {
+  Widget _iconBox(QueueTranscript j) {
     Widget icon;
     switch (j.status) {
-      case JobStatus.transcribing:
+      case TranscriptStatus.transcribing:
         icon = _Spinner(key: const ValueKey('spin'), t: _loop);
         break;
-      case JobStatus.uploading:
+      case TranscriptStatus.uploading:
         icon = _Spinner(key: const ValueKey('up'), t: _loop, arrow: true);
         break;
-      case JobStatus.waiting:
+      case TranscriptStatus.waiting:
         icon = Icon(
           _queue.paused ? Icons.pause : Icons.schedule,
           key: ValueKey<bool>(_queue.paused),
@@ -742,11 +742,11 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
           color: _C.muted,
         );
         break;
-      case JobStatus.done:
+      case TranscriptStatus.done:
         icon = const Icon(Icons.check,
             key: ValueKey('done'), size: 20, color: _C.accent);
         break;
-      case JobStatus.failed:
+      case TranscriptStatus.failed:
         icon = const Icon(Icons.error_outline,
             key: ValueKey('fail'), size: 20, color: _C.error);
         break;
@@ -770,9 +770,9 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _activeRow(QueueJob j) {
-    final bool uploading = j.status == JobStatus.uploading;
-    final bool transcribing = j.status == JobStatus.transcribing;
+  Widget _activeRow(QueueTranscript j) {
+    final bool uploading = j.status == TranscriptStatus.uploading;
+    final bool transcribing = j.status == TranscriptStatus.transcribing;
     final bool running = uploading || transcribing;
 
     return Container(
@@ -843,7 +843,7 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _completedRow(QueueJob j) {
+  Widget _completedRow(QueueTranscript j) {
     return _Pressable(
       onTap: () => Navigator.pushNamed(
         context,
@@ -902,7 +902,7 @@ class _QueuePageState extends State<QueuePage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _failedCard(QueueJob j) {
+  Widget _failedCard(QueueTranscript j) {
     final bool canRetry = !(j.error ?? '').contains('no longer on this device');
     return Container(
       padding: const EdgeInsets.all(16),
