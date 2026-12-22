@@ -21,7 +21,7 @@ class UsageLimiter {
   static const int dailySeconds =
       (groqDailySeconds * safety) ~/ expectedUsers; // 2,448 s (~40 min)
   static const int maxUploads = 10; // files a user can keep at once
-  static const int perFileBytes = TranscriptionService.maxBytes; // 25 MB
+  static const int perFileBytes = TranscriptionService.maxImportBytes; // 300 MB
 
   SupabaseClient get _db => Supabase.instance.client;
 
@@ -37,6 +37,7 @@ class UsageLimiter {
   }
 
   /// Rough audio length from the file size (assumes 128 kbps, min 10 s).
+  /// The queue now reads the real length; this is only a fallback estimate.
   static double estimateSeconds(int bytes) {
     final s = bytes / 16000;
     return s < 10 ? 10 : s;
@@ -92,9 +93,9 @@ class UsageLimiter {
       final double usedSec = (r['used_seconds'] as num? ?? 0).toDouble();
       final left = (dailySeconds - usedSec).clamp(0, dailySeconds);
       throw TranscriptionException(
-          'Daily audio limit reached. You have ${_mins(left.toDouble())} left '
-          'today of ${_mins(dailySeconds.toDouble())}. '
-          'It resets at midnight UTC.');
+          'Daily audio limit reached. This file needs ${_mins(seconds)}. '
+          'You have ${_mins(left.toDouble())} left today of '
+          '${_mins(dailySeconds.toDouble())}. It resets at midnight UTC.');
     }
     _changed();
   }

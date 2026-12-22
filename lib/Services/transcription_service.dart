@@ -13,11 +13,16 @@ class TranscriptionService {
   static const String _endpoint =
       'https://api.groq.com/openai/v1/audio/transcriptions';
 
-  /// Free tier direct-upload limit (check Groq's docs, limits can change).
+  /// Free tier limit for ONE request (check Groq's docs, limits can change).
   static const int maxBytes = 25 * 1024 * 1024;
+
+  /// Largest file the user can import. MediaSegmenter splits it into requests
+  /// that stay under [maxBytes].
+  static const int maxImportBytes = 300 * 1024 * 1024;
+
   static const String model = 'whisper-large-v3-turbo';
 
-  /// Uploads [file] and returns the transcript.
+  /// Uploads [file] (at most [maxBytes]) and returns the transcript.
   ///
   /// [language] is an ISO-639-1 code such as 'en'. Leave null to auto-detect.
   /// [onUploadProgress] receives 0..1 while the file is being sent, use it for
@@ -30,16 +35,13 @@ class TranscriptionService {
   }) async {
     if (_apiKey.isEmpty) {
       throw const TranscriptionException(
-          'Missing GROQ_API_KEY. Run with --dart-define=GROQ_API_KEY=...');
+          'Missing GROQ_API_KEY. Add it to your .env file.');
     }
 
     final int size = await file.length();
     if (size > maxBytes) {
-      // TODO: split the audio into chunks under 25 MB (e.g. with
-      // ffmpeg_kit_flutter), call transcribe() for each chunk, then shift each
-      // chunk's timestamps by its start offset and join the results.
       throw TranscriptionException(
-          'File is ${(size / 1048576).toStringAsFixed(1)} MB. '
+          'This part is ${(size / 1048576).toStringAsFixed(1)} MB. '
           'The free tier accepts up to 25 MB per upload.');
     }
 
@@ -76,8 +78,11 @@ class TranscriptionService {
       }
       final int? code = e.response?.statusCode;
       if (code == 429) {
-        throw const TranscriptionException(
-            'Rate limit reached. Wait a while and try again.');
+        final double? secs =
+            double.tryParse(e.response?.headers.value('retry-after') ?? '');
+        throw TranscriptionException(
+            'Rate limit reached. Wait a while and try again.',
+            retryAfter: Duration(seconds: secs?.ceil() ?? 60));
       }
       final data = e.response?.data;
       final String detail = data is Map && data['error'] is Map
@@ -90,7 +95,12 @@ class TranscriptionService {
 
 class TranscriptionException implements Exception {
   final String message;
-  const TranscriptionException(this.message);
+
+  /// Set on rate limits: how long the server asks us to wait.
+  final Duration? retryAfter;
+
+  const TranscriptionException(this.message, {this.retryAfter});
+
   @override
   String toString() => message;
 }

@@ -47,6 +47,7 @@ dependencies:
   cross_file: ^0.3.4
   supabase_flutter: ^2.18.5
   flutter_dotenv: ^5.2.1
+  ffmpeg_kit_flutter_new_audio: ^4.0.0
 
 dev_dependencies:
   flutter_test:

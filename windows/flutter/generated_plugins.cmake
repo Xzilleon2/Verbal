@@ -5,6 +5,7 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   app_links
   cloud_firestore
+  ffmpeg_kit_flutter_new_audio
   firebase_auth
   firebase_core
   record_windows

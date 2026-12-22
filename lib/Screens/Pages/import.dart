@@ -20,21 +20,21 @@ import 'package:verbal/Services/transcription_service.dart';
 ///                             `flutter pub upgrade --major-versions file_picker`)
 ///   just_audio: ^0.9.36      (already used by the Transcript page; here it
 ///                             only reads each file's duration)
+///   ffmpeg_kit_flutter_new_audio   (used by MediaSegmenter; Android minSdk 24)
 ///
 /// How it works:
 /// - "Browse device files", "Audio" and "Video" open the system file picker
 ///   (multiple selection). Nothing needs extra permissions on Android 13+.
 /// - Each file shows its real size and, when it can be read, its duration.
-/// - Files are checked before they are queued: formats the speech API does not
-///   accept, and files over [TranscriptionService.maxBytes] (25 MB on the free
-///   tier), are shown in red and cannot be selected.
+/// - Files are checked before they are queued: unsupported formats, and files
+///   over [TranscriptionService.maxImportBytes] (300 MB), are shown in red and
+///   cannot be selected.
 /// - "Transcribe" copies every selected file into the app and adds it to
 ///   `TranscriptQueue.instance`; the Queue page then uploads and transcribes them one
 ///   by one. Closing this page does not cancel anything.
 ///
-/// Video: MP4 and WEBM are sent as they are (the API reads the audio track),
-/// so a video must also be under the size limit. Longer videos need their
-/// audio extracted or split first, which is not built yet.
+/// Large files and video: MediaSegmenter extracts the audio on the phone and
+/// sends it in 10-minute pieces.
 class ImportPage extends StatefulWidget {
   const ImportPage({super.key});
 
@@ -61,11 +61,14 @@ class _C {
   static const Color error = Color(0xFFE0907A);
 }
 
-/// Formats the speech API accepts.
+/// Formats the app can read (FFmpeg converts them before upload).
 const Set<String> _supported = {
   'mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'wav', 'webm', 'flac', 'ogg',
+  'aac', 'mov', 'mkv', '3gp',
 };
-const Set<String> _videoExt = {'mp4', 'webm', 'mov', 'mkv'};
+const Set<String> _videoExt = {'mp4', 'webm', 'mov', 'mkv', '3gp'};
+
+const int _maxMb = TranscriptionService.maxImportBytes ~/ 1048576;
 
 enum _Status { ready, tooLarge, unsupported }
 
@@ -187,7 +190,7 @@ class _ImportPageState extends State<ImportPage> with TickerProviderStateMixin {
     if (!_supported.contains(item.ext)) {
       item.status = _Status.unsupported;
       item.selected = false;
-    } else if (size > TranscriptionService.maxBytes) {
+    } else if (size > TranscriptionService.maxImportBytes) {
       item.status = _Status.tooLarge;
       item.selected = false;
     } else {
@@ -453,11 +456,11 @@ class _ImportPageState extends State<ImportPage> with TickerProviderStateMixin {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  'MP3 · WAV · M4A · FLAC · OGG · MP4 · WEBM · up to '
-                  '${TranscriptionService.maxBytes ~/ 1048576} MB each',
+                const Text(
+                  'MP3 · WAV · M4A · AAC · FLAC · OGG · MP4 · MOV · MKV · WEBM'
+                  ' · up to $_maxMb MB each',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12, color: _C.muted),
+                  style: TextStyle(fontSize: 12, color: _C.muted),
                 ),
                 const SizedBox(height: 16),
                 Container(
@@ -626,8 +629,7 @@ class _ImportPageState extends State<ImportPage> with TickerProviderStateMixin {
         parts.add(f.probing ? 'Reading…' : 'Ready');
         break;
       case _Status.tooLarge:
-        parts.add(
-            'Over the ${TranscriptionService.maxBytes ~/ 1048576} MB limit');
+        parts.add('Over the $_maxMb MB limit');
         break;
       case _Status.unsupported:
         parts.add(f.ext.isEmpty ? 'Unknown format' : '.${f.ext} not supported');
@@ -727,7 +729,7 @@ class _ImportPageState extends State<ImportPage> with TickerProviderStateMixin {
           line(Icons.cloud_upload_outlined,
               'Files upload in the background, one at a time. Follow them in the queue.'),
           line(Icons.info_outline,
-              'Files over ${TranscriptionService.maxBytes ~/ 1048576} MB are not supported yet.'),
+              'Files up to $_maxMb MB are accepted. Your daily audio limit still applies.'),
         ],
       ),
     );
@@ -869,7 +871,6 @@ class _MiniIconButton extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   const _MiniIconButton({
-    super.key,
     required this.icon,
     required this.label,
     required this.onTap,

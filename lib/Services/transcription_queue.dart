@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'package:verbal/Controllers/recording_controller.dart';
 import 'package:verbal/Models/Recording/recording.dart';
+import 'media_segmenter.dart';
 import 'transcription_service.dart';
 import 'usage_limiter.dart';
 
@@ -17,8 +18,9 @@ import 'usage_limiter.dart';
 //
 //   Local (per account, under <documents>/verbal/<uid>/)
 //     transcripts.json                 index of all transcripts (written atomically)
-//     audio/<id>.<ext>          copy of the uploaded audio
+//     audio/<id>.<ext>          copy of the uploaded audio or video
 //     transcripts/<id>.json     finished transcript
+//     parts/<id>/               finished chunks of an unfinished transcript
 //
 //   Cloud (Supabase, table `recordings`, one row per transcript)
 //     transcript metadata only (no progress, no audio); deletes are soft
@@ -252,6 +254,10 @@ class TranscriptQueue extends ChangeNotifier {
     return File('${dir.path}/$id.json');
   }
 
+  /// Finished chunks of a transcript that is not done yet.
+  Future<Directory> _partsDir(String id) async =>
+      Directory('${(await _root()).path}/parts/$id');
+
   /// Writes the index to a temp file, then renames it, so a crash mid-write
   /// cannot corrupt transcripts.json. Best effort.
   Future<void> _save() async {
@@ -273,7 +279,7 @@ class TranscriptQueue extends ChangeNotifier {
         final data = jsonDecode(await f.readAsString()) as List;
         for (final raw in data) {
           final transcript = QueueTranscript.fromJson(Map<String, dynamic>.from(raw as Map));
-          // Interrupted by app close: start over.
+          // Interrupted by app close: queue it again (finished chunks are kept).
           if (transcript.status == TranscriptStatus.uploading ||
               transcript.status == TranscriptStatus.transcribing) {
             transcript.status = TranscriptStatus.waiting;
@@ -541,7 +547,7 @@ class TranscriptQueue extends ChangeNotifier {
 
     _reconcileUploads();
 
-    // Local audio + transcript files.
+    // Local audio, transcript and chunk files.
     try {
       if (transcript.path.isNotEmpty) {
         final a = File(transcript.path);
@@ -549,6 +555,8 @@ class TranscriptQueue extends ChangeNotifier {
       }
       final t = await _transcriptFile(transcript.id);
       if (await t.exists()) await t.delete();
+      final parts = await _partsDir(transcript.id);
+      if (await parts.exists()) await parts.delete(recursive: true);
     } catch (_) {}
   }
 
@@ -580,17 +588,27 @@ class TranscriptQueue extends ChangeNotifier {
     // Reserve an upload slot (max 10 kept recordings) and daily audio minutes;
     // a limit error becomes a failed transcript with a friendly message.
     final int bytes = transcript.sizeBytes;
-    final double heldSeconds = UsageLimiter.estimateSeconds(bytes);
+    double heldSeconds = 0;
+    double sentSeconds = 0;
     bool held = false;
     bool succeeded = false;
 
     try {
+      final segmenter = MediaSegmenter(_service);
+      final Directory workDir = await _partsDir(transcript.id);
+      final double duration = await segmenter.probeDuration(transcript.path);
+      // Only what is not cached from an earlier try.
+      heldSeconds = await segmenter.remainingSeconds(workDir, duration);
+
       await UsageLimiter.instance.reserve(bytes: bytes, seconds: heldSeconds);
       held = true;
 
-      final Transcript t = await _service.transcribe(
+      final Transcript t = await segmenter.transcribe(
         File(transcript.path),
+        workDir: workDir,
+        duration: duration,
         cancelToken: transcript._token,
+        onChunkDone: (s) => sentSeconds += s,
         onUploadProgress: (p) {
           transcript.progress = p;
           if (p >= 1 && transcript.status == TranscriptStatus.uploading) {
@@ -616,19 +634,27 @@ class TranscriptQueue extends ChangeNotifier {
       transcript.durationSec = t.duration;
       transcript.language = t.language;
       succeeded = true;
-      await UsageLimiter.instance.settle(
-          bytes: bytes, reservedSeconds: heldSeconds, actualSeconds: t.duration);
+      // The chunks are no longer needed.
+      try {
+        if (await workDir.exists()) await workDir.delete(recursive: true);
+      } catch (_) {}
       await _cloud?.saveTranscript(transcript.id, t);
       _cloud?.putLocal(
           Recording.fromMap({...transcript.toCloud(), 'text': t.text}));
     } on TranscriptionException catch (e) {
       _handleStop(transcript, e.message);
     } catch (e) {
+      debugPrint('transcription failed: $e');
       _handleStop(transcript, 'Something went wrong. Please try again.');
     } finally {
       if (held && !succeeded) {
-        // Cancelled, paused, deleted or failed: give back the slot and minutes.
-        await UsageLimiter.instance.refund(bytes: bytes, seconds: heldSeconds);
+        // Cancelled, paused, deleted or failed: give back the slot and the
+        // minutes that were not sent.
+        await UsageLimiter.instance.refund(
+          bytes: bytes,
+          seconds:
+              (heldSeconds - sentSeconds).clamp(0, heldSeconds).toDouble(),
+        );
       }
       _running = null;
       await _save();
