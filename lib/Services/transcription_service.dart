@@ -3,14 +3,23 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
+/// One place a file can be sent. It must be OpenAI-compatible.
+class _Backend {
+  const _Backend(this.endpoint, this.apiKey, this.model);
+
+  final String endpoint;
+  final String apiKey;
+  final String model;
+
+  String get id => '$endpoint|$model';
+}
+
 class TranscriptionService {
   TranscriptionService({Dio? dio}) : _dio = dio ?? Dio();
 
   final Dio _dio;
 
-  /// The API key for Groq.
-  static String get _apiKey => dotenv.env['GROQ_API_KEY'] ?? '';
-  static const String _endpoint =
+  static const String _groqEndpoint =
       'https://api.groq.com/openai/v1/audio/transcriptions';
 
   /// Free tier limit for ONE request (check Groq's docs, limits can change).
@@ -21,8 +30,34 @@ class TranscriptionService {
   static const int maxImportBytes = 300 * 1024 * 1024;
 
   static const String model = 'whisper-large-v3-turbo';
+  static const String backupModel = 'whisper-large-v3';
 
-  /// Uploads [file] (at most [maxBytes]) and returns the transcript.
+  /// Models that hit a limit, and when each can be tried again.
+  static final Map<String, DateTime> _blockedUntil = {};
+
+  static String _env(String key, [String fallback = '']) {
+    final String value = dotenv.env[key]?.trim() ?? '';
+    return value.isEmpty ? fallback : value;
+  }
+
+  /// In order of preference. With no BACKUP_* values in .env, the backup is
+  /// Groq's other Whisper model on the same key.
+  static List<_Backend> get _backends {
+    final String key = _env('GROQ_API_KEY');
+    final String backupUrl = _env('BACKUP_API_URL', _groqEndpoint);
+    // Never send the Groq key to a different company.
+    final String backupKey =
+        _env('BACKUP_API_KEY', backupUrl == _groqEndpoint ? key : '');
+
+    return [
+      if (key.isNotEmpty) _Backend(_groqEndpoint, key, model),
+      if (backupKey.isNotEmpty)
+        _Backend(backupUrl, backupKey, _env('BACKUP_MODEL', backupModel)),
+    ];
+  }
+
+  /// Uploads [file] (at most [maxBytes]) and returns the transcript. If the
+  /// first model is rate limited or down, the next one is used.
   ///
   /// [language] is an ISO-639-1 code such as 'en'. Leave null to auto-detect.
   /// [onUploadProgress] receives 0..1 while the file is being sent, use it for
@@ -33,7 +68,8 @@ class TranscriptionService {
     void Function(double progress)? onUploadProgress,
     CancelToken? cancelToken,
   }) async {
-    if (_apiKey.isEmpty) {
+    final List<_Backend> backends = _backends;
+    if (backends.isEmpty) {
       throw const TranscriptionException(
           'Missing GROQ_API_KEY. Add it to your .env file.');
     }
@@ -45,51 +81,81 @@ class TranscriptionService {
           'The free tier accepts up to 25 MB per upload.');
     }
 
-    final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(
-        file.path,
-        filename: file.uri.pathSegments.last,
-      ),
-      'model': model,
-      'response_format': 'verbose_json',
-      'timestamp_granularities[]': ['word', 'segment'],
-      if (language != null) 'language': language,
-    });
+    DioException? lastError;
 
-    try {
-      final res = await _dio.post<Map<String, dynamic>>(
-        _endpoint,
-        data: form,
-        cancelToken: cancelToken,
-        options: Options(
-          headers: {'Authorization': 'Bearer $_apiKey'},
-          // Transcribing a long file can take a while.
-          receiveTimeout: const Duration(minutes: 10),
-          sendTimeout: const Duration(minutes: 10),
+    for (final _Backend backend in backends) {
+      final DateTime? until = _blockedUntil[backend.id];
+      if (until != null && until.isAfter(DateTime.now())) continue;
+
+      // A FormData can only be sent once, so build a new one per attempt.
+      final form = FormData.fromMap({
+        'file': await MultipartFile.fromFile(
+          file.path,
+          filename: file.uri.pathSegments.last,
         ),
-        onSendProgress: (sent, total) {
-          if (total > 0) onUploadProgress?.call(sent / total);
-        },
-      );
-      return Transcript.fromGroq(res.data ?? const {});
-    } on DioException catch (e) {
-      if (CancelToken.isCancel(e)) {
-        throw const TranscriptionException('Cancelled.');
+        'model': backend.model,
+        'response_format': 'verbose_json',
+        'timestamp_granularities[]': ['word', 'segment'],
+        if (language != null) 'language': language,
+      });
+
+      try {
+        final res = await _dio.post<Map<String, dynamic>>(
+          backend.endpoint,
+          data: form,
+          cancelToken: cancelToken,
+          options: Options(
+            headers: {'Authorization': 'Bearer ${backend.apiKey}'},
+            // Transcribing a long file can take a while.
+            receiveTimeout: const Duration(minutes: 10),
+            sendTimeout: const Duration(minutes: 10),
+          ),
+          onSendProgress: (sent, total) {
+            if (total > 0) onUploadProgress?.call(sent / total);
+          },
+        );
+        return Transcript.fromGroq(res.data ?? const {});
+      } on DioException catch (e) {
+        if (CancelToken.isCancel(e)) {
+          throw const TranscriptionException('Cancelled.');
+        }
+        final int code = e.response?.statusCode ?? 0;
+        if (code == 429) {
+          final double? secs =
+              double.tryParse(e.response?.headers.value('retry-after') ?? '');
+          _blockedUntil[backend.id] =
+              DateTime.now().add(Duration(seconds: secs?.ceil() ?? 60));
+        } else if (code < 500) {
+          // No connection, or a bad request or key: report it.
+          throw _failure(e);
+        }
+        lastError = e;
       }
-      final int? code = e.response?.statusCode;
-      if (code == 429) {
-        final double? secs =
-            double.tryParse(e.response?.headers.value('retry-after') ?? '');
-        throw TranscriptionException(
-            'Rate limit reached. Wait a while and try again.',
-            retryAfter: Duration(seconds: secs?.ceil() ?? 60));
-      }
-      final data = e.response?.data;
-      final String detail = data is Map && data['error'] is Map
-          ? '${data['error']['message']}'
-          : (e.message ?? 'Network error');
-      throw TranscriptionException('Transcription failed ($code): $detail');
     }
+
+    // Nothing worked. If any model is rate limited, say when to come back.
+    final DateTime now = DateTime.now();
+    final List<Duration> waits = [
+      for (final b in backends)
+        if (_blockedUntil[b.id]?.isAfter(now) ?? false)
+          _blockedUntil[b.id]!.difference(now),
+    ]..sort();
+
+    if (waits.isNotEmpty) {
+      throw TranscriptionException(
+          'Rate limit reached. Wait a while and try again.',
+          retryAfter: waits.first);
+    }
+    throw _failure(lastError!);
+  }
+
+  static TranscriptionException _failure(DioException e) {
+    final data = e.response?.data;
+    final String detail = data is Map && data['error'] is Map
+        ? '${data['error']['message']}'
+        : (e.message ?? 'Network error');
+    return TranscriptionException(
+        'Transcription failed (${e.response?.statusCode}): $detail');
   }
 }
 
